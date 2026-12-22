@@ -1,8 +1,20 @@
+
+# Build output
 bin/
 obj/
+publish/
+installer-output/
+
+# Visual Studio
 .vs/
 *.user
 *.suo
-publish/
-installer-output/
-BlatmetroBrowser-Setup-*.exe
+
+# Temporary files
+*.tmp
+*.log
+*.cache
+
+# IDE
+.idea/
+.vscode/
