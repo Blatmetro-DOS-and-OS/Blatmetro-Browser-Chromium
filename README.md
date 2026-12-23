@@ -21,10 +21,10 @@
 9. Сборка из исходного кода
 10. Использование искусственного интеллекта
 11. Планы развития
-11. История версий
-12. Известные ограничения
-13. Участие в проекте
-14. Благодарности
+12. История версий
+13. Известные ограничения
+14. Участие в проекте
+15. Благодарности
 
 ---
 
@@ -207,7 +207,7 @@ Blatmetro Browser создаётся с использованием следу�
 Клонируйте репозиторий и перейдите в каталог проекта:
 
 ```powershell
-git clone https://github.com/Blatmetro/Blatmetro-Browser-Chromium.git
+git clone https://github.com/Blatmetro-DOS-and-OS/Blatmetro-Browser-Chromium.git
 cd Blatmetro-Browser-Chromium
 ```
 
