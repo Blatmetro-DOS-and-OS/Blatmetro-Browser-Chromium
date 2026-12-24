@@ -6,9 +6,47 @@
 main{max-width:900px;margin:auto}h1{font-size:24px;margin:0 0 20px}.item{padding:16px 0;border-bottom:1px solid #30394b}
 .name{font-weight:600;overflow-wrap:anywhere}.meta{color:#a6aec0;margin:6px 0 10px}progress{width:100%;height:8px;accent-color:#8b7cff}
 button{background:#252d3d;color:#f3f4fa;border:0;border-radius:6px;padding:7px 12px;margin:10px 8px 0 0;cursor:pointer}.empty{color:#a6aec0}
+@media (prefers-color-scheme:light){
+  body{background:#f5f7fb;color:#1b2333}
+  .item{border-color:#dce2ed}
+  .meta,.empty{color:#586782}
+  progress{accent-color:#6757e8}
+  button{background:#e4e9f3;color:#1b2333}
+}
+button:hover{outline:1px solid #8b7cff}
 </style><main><h1>Загрузки</h1><section id="items" class="empty">Загрузок пока нет</section></main>
 <script>
-function render(items){const root=document.getElementById('items');root.className=items.length?'':'empty';root.innerHTML=items.length?items.map(x=>`<article class="item"><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.size)} · ${esc(x.status)}</div><progress max="100" value="${Number.isFinite(x.progress)?Math.max(0,Math.min(100,x.progress)):0}"></progress><div>${x.complete?`<button onclick="act('open','${esc(x.id)}')">Открыть файл</button>`:x.active?`<button onclick="act('cancel','${esc(x.id)}')">Отменить</button>`:''}</div></article>`).join(''):'Загрузок пока нет';}
-function esc(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function act(op,id){CefSharp.PostMessage(`download:${op}:${id}`)}
+const root = document.getElementById('items');
+function render(items) {
+  if (!items.length) {
+    root.className = 'empty';
+    root.textContent = 'Загрузок пока нет';
+    return;
+  }
+  if (root.className === 'empty') {
+    root.className = '';
+    root.replaceChildren();
+  }
+  // Keep the same buttons during progress updates, including while pressed.
+  items.forEach((item, index) => {
+    let row = document.getElementById(item.id);
+    if (!row) {
+      row = document.createElement('article');
+      row.id = item.id;
+      row.className = 'item';
+      row.innerHTML = '<div class="name"></div><div class="meta"></div><progress max="100"></progress><div><button></button></div>';
+      root.insertBefore(row, root.children[index] || null);
+    }
+    row.querySelector('.name').textContent = item.name;
+    row.querySelector('.meta').textContent = item.size + ' · ' + item.status;
+    row.querySelector('progress').value = item.progress;
+    const button = row.querySelector('button');
+    const action = item.complete ? 'open' : item.active ? 'cancel' : '';
+    button.hidden = !action;
+    if (action) {
+      button.textContent = item.complete ? 'Открыть файл' : 'Отменить';
+      button.onclick = () => location.assign('?download:' + action + ':' + item.id);
+    }
+  });
+}
 </script></html>

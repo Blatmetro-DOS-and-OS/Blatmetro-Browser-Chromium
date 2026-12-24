@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Shell;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -20,6 +21,10 @@ namespace BlatmetroBrowser;
 public partial class MainWindow : Window
 {
     private const string DefaultSearchEngine = "DuckDuckGo";
+    private const string DownloadsAddress = "blatmetro://downloads";
+    private const string DefaultHomeAddress = "https://duckduckgo.com/";
+    private string HomeAddress => _preferences.HomeAddress ?? DefaultHomeAddress;
+    private readonly BrowserSettings _preferences;
     private static readonly Dictionary<string, string> SearchEngines = new(StringComparer.OrdinalIgnoreCase)
     {
         ["DuckDuckGo"] = "https://duckduckgo.com/?q=",
@@ -61,24 +66,19 @@ public partial class MainWindow : Window
     private WindowStyle _previousWindowStyle;
     private ResizeMode _previousResizeMode;
     private WindowState _previousWindowState;
+    private readonly WindowChrome _windowChrome;
 
     public MainWindow()
     {
         InitializeComponent();
-        var logoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "BlatmetroBrowser.png");
-        if (File.Exists(logoPath))
-        {
-            var logo = new BitmapImage();
-            logo.BeginInit();
-            logo.UriSource = new Uri(logoPath, UriKind.Absolute);
-            logo.CacheOption = BitmapCacheOption.OnLoad;
-            logo.EndInit();
-            logo.Freeze();
-            Icon = logo;
-        }
+        _windowChrome = WindowChrome.GetWindowChrome(this);
+        ConfigureStartupWindow(SystemParameters.WorkArea);
+        StateChanged += (_, _) => UpdateWindowInsets();
+        SizeChanged += (_, _) => UpdateWindowInsets();
         Directory.CreateDirectory(_appDataDirectory);
         _bookmarksFile = Path.Combine(_appDataDirectory, "bookmarks.json");
         _settingsFile = Path.Combine(_appDataDirectory, "settings.json");
+        _preferences = ReadJson<BrowserSettings>(_settingsFile) ?? new();
         _downloadsFile = Path.Combine(_appDataDirectory, "downloads.json");
         LoadBookmarks();
         LoadSettings();
@@ -94,12 +94,21 @@ public partial class MainWindow : Window
         SearchEngineBox.SelectedValue = _selectedSearchEngine;
         ThemeModeBox.SelectedValue = _selectedTheme;
         _loadingSettings = false;
+        InitializeSettings();
+        InitializeUpdates();
+        Failure.Home.Click += Home_Click;
+        Failure.Retry.Click += Reload_Click;
 
         // Follow Windows app-theme changes only while the user has selected System.
         SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
         ApplyTheme();
         RefreshBookmarksBar();
-        AddTab();
+        ApplyBookmarksVisibility();
+        if (_preferences.RestoreTabs)
+            foreach (var url in _preferences.Session ?? [])
+                if (IsWebAddress(url)) AddTab(url);
+        if (Program.InitialUrl != null) AddTab(Program.InitialUrl);
+        if (_tabs.Count == 0) AddTab(_preferences.StartWithHome ? HomeAddress : GetNewTabAddress());
     }
 
     private static readonly (string Name, string IconFile)[] SearchEngineCatalog =
@@ -211,6 +220,15 @@ public partial class MainWindow : Window
                 ["SearchFocusBorder"] = "#7462F4"
             };
 
+        Failure.ApplyTheme(isDark);
+        ApplyCaptionTheme(isDark);
+        palette["SettingsBase"] = isDark ? "#0C0D14" : "#FAFAFC";
+        palette["SettingsCard"] = isDark ? "#191B24" : "#FDFDFF";
+        palette["SettingsBorder"] = isDark ? "#2F313B" : "#E5E6EB";
+        palette["SettingsDivider"] = isDark ? "#464957" : "#CED1D7";
+        palette["SettingsHint"] = isDark ? "#E0E3F0" : "#303643";
+        palette["SettingsSelected"] = isDark ? "#102A59" : "#E0EAFD";
+        palette["SettingsAccent"] = isDark ? "#60A8FF" : "#0061E4";
         foreach (var (key, hex) in palette)
         {
             if (ColorConverter.ConvertFromString(hex) is Color color)
@@ -313,13 +331,14 @@ public partial class MainWindow : Window
         });
     }
 
-    private void AddTab(string? initialAddress = null)
+    private void AddTab(string? initialAddress = null, bool settings = false)
     {
         var browser = new ChromiumWebBrowser
         {
             BrowserSettings =
             {
-                DefaultEncoding = "UTF-8"
+                DefaultEncoding = "UTF-8",
+                WindowlessFrameRate = _preferences.LimitFrameRate ? 15 : 30
             }
         };
         browser.DownloadHandler = new BrowserDownloadHandler(this);
@@ -364,7 +383,7 @@ public partial class MainWindow : Window
 
         var title = new TextBlock
         {
-            Text = "Новая вкладка",
+            Text = settings ? "Настройки" : "Новая вкладка",
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -405,10 +424,12 @@ public partial class MainWindow : Window
         };
         header.SetResourceReference(Border.BackgroundProperty, "TabInactiveBackground");
 
-        var tab = new BrowserTab(browser, header, title);
+        var tab = new BrowserTab(browser, header, title) { IsSettingsTab = settings };
+        WatchNavigation(tab);
         _tabs.Add(tab);
         TabsStrip.Children.Add(header);
-        BrowserHost.Children.Add(browser);
+        // Defer renderer creation for native settings until the user visits a site here.
+        if (!settings) BrowserHost.Children.Add(browser);
 
         header.MouseLeftButtonUp += (_, _) => SelectTab(tab);
         closeButton.Click += (_, _) => CloseTab(tab);
@@ -420,13 +441,9 @@ public partial class MainWindow : Window
             {
                 _ = Dispatcher.BeginInvoke(() =>
                 {
-                    if (_activeTab == tab)
-                    {
-                        var currentAddress = browser.Address;
-                        AddressBox.Text = IsNewTabAddress(currentAddress) ? string.Empty : currentAddress;
-                        UpdateSecurityIndicator(currentAddress);
-                        UpdateBookmarkButton();
-                    }
+                    if (tab.IsDownloadsTab && browser.Address != "about:blank" &&
+                        !IsTrustedPage(browser.Address, TrustedLocalPage.Downloads)) tab.IsDownloadsTab = false;
+                    RefreshTabSurface(tab);
                 });
             }
             catch (InvalidOperationException) { }
@@ -439,6 +456,7 @@ public partial class MainWindow : Window
             {
                 _ = Dispatcher.BeginInvoke(() =>
                 {
+                    if (tab.IsSettingsTab || tab.Error != null || !_tabs.Contains(tab)) return;
                     var currentTitle = browser.Title;
                     var pageTitle = string.IsNullOrWhiteSpace(currentTitle) ? "Новая вкладка" : currentTitle;
                     tab.Title.Text = pageTitle.Length > 24 ? pageTitle[..24] + "…" : pageTitle;
@@ -466,8 +484,9 @@ public partial class MainWindow : Window
         };
 
         SelectTab(tab);
+        if (settings) return;
         browser.Address = string.IsNullOrWhiteSpace(initialAddress)
-            ? GetNewTabAddress()
+            ? (_preferences.HomeInNewTab ? HomeAddress : GetNewTabAddress())
             : initialAddress;
     }
 
@@ -598,7 +617,11 @@ public partial class MainWindow : Window
         if (download is null) return;
         if (parts[1] == "cancel")
         {
-            if (download.InProgress) download.Callback?.Cancel();
+            if (download.InProgress)
+            {
+                download.CancelRequested = true;
+                if (download.Callback is { IsDisposed: false } callback) callback.Cancel();
+            }
             return;
         }
         if (parts[1] == "open" && download.Complete)
@@ -635,7 +658,7 @@ public partial class MainWindow : Window
         var newTabPath = Path.Combine(AppContext.BaseDirectory, "Assets", "NewTab.html");
         return File.Exists(newTabPath)
             ? $"{new Uri(newTabPath).AbsoluteUri}?theme={GetEffectiveTheme().ToLowerInvariant()}"
-            : "https://duckduckgo.com/";
+            : HomeAddress;
     }
 
     private void SelectTab(BrowserTab tab)
@@ -645,15 +668,13 @@ public partial class MainWindow : Window
         foreach (var item in _tabs)
         {
             var isSelected = item == tab;
-            item.Browser.Visibility = isSelected ? Visibility.Visible : Visibility.Hidden;
+            if (!isSelected) item.Browser.Visibility = Visibility.Hidden;
             item.Header.SetResourceReference(Border.BackgroundProperty,
                 isSelected ? "TabActiveBackground" : "TabInactiveBackground");
         }
 
-        AddressBox.Text = IsNewTabAddress(tab.Browser.Address) ? string.Empty : tab.Browser.Address ?? string.Empty;
-        UpdateSecurityIndicator(tab.Browser.Address);
-        UpdateNavigationButtons();
-        UpdateBookmarkButton();
+        RefreshTabSurface(tab);
+        tab.Header.BringIntoView();
         UpdateZoomLabel();
     }
 
@@ -689,7 +710,7 @@ public partial class MainWindow : Window
 
         _tabs.Remove(tab);
         TabsStrip.Children.Remove(tab.Header);
-        BrowserHost.Children.Remove(tab.Browser);
+        if (!tab.IsSettingsTab) BrowserHost.Children.Remove(tab.Browser);
         tab.Browser.Dispose();
 
         if (_tabs.Count == 0)
@@ -719,6 +740,16 @@ public partial class MainWindow : Window
         }
 
         string target;
+        if (value.TrimEnd('/').Equals(SettingsAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            OpenSettings();
+            return;
+        }
+        if (value.TrimEnd('/').Equals(DownloadsAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            OpenDownloads();
+            return;
+        }
         if (Uri.TryCreate(value, UriKind.Absolute, out var absoluteUri) &&
             absoluteUri.Scheme is "http" or "https" or "file" or "about")
         {
@@ -748,13 +779,24 @@ public partial class MainWindow : Window
             target = searchUrl + Uri.EscapeDataString(value);
         }
 
-        _activeTab.Browser.Address = target;
+        _activeTab.Error = null;
+        _activeTab.IsDownloadsTab = false;
+        if (_activeTab.IsSettingsTab)
+        {
+            _activeTab.IsSettingsTab = false;
+            _activeTab.Title.Text = "Новая вкладка";
+            _activeTab.Browser.BrowserSettings.WindowlessFrameRate = _preferences.LimitFrameRate ? 15 : 30;
+            BrowserHost.Children.Add(_activeTab.Browser);
+            _activeTab.Browser.Address = target;
+        }
+        else _activeTab.Browser.LoadUrl(target);
+        RefreshTabSurface(_activeTab);
         AddressBox.Text = target;
     }
 
     private void UpdateNavigationButtons()
     {
-        if (_activeTab is null)
+        if (_activeTab is null || _activeTab.IsSettingsTab)
         {
             BackButton.IsEnabled = false;
             ForwardButton.IsEnabled = false;
@@ -767,7 +809,8 @@ public partial class MainWindow : Window
 
     private void UpdateBookmarkButton()
     {
-        if (_activeTab is null || !Uri.TryCreate(_activeTab.Browser.Address, UriKind.Absolute, out var uri))
+        BookmarkButton.IsEnabled = _activeTab is { IsSettingsTab: false };
+        if (_activeTab is null || _activeTab.IsSettingsTab || !Uri.TryCreate(_activeTab.Browser.Address, UriKind.Absolute, out var uri))
         {
             BookmarkButton.Content = "☆";
             return;
@@ -802,23 +845,34 @@ public partial class MainWindow : Window
 
     private void LoadSettings()
     {
-        var settings = ReadJson<BrowserSettings>(_settingsFile);
-        if (settings?.SearchEngine is string engine && SearchEngines.ContainsKey(engine))
-            _selectedSearchEngine = engine;
-        if (settings?.Theme is string theme && IsValidThemeMode(theme))
-            _selectedTheme = theme;
+        _preferences.HomeAddress = NormalizeHomeAddress(_preferences.HomeAddress);
+        if (_preferences.SearchEngine is string engine && SearchEngines.ContainsKey(engine))
+            _selectedSearchEngine = SearchEngines.Keys.First(name => name.Equals(engine, StringComparison.OrdinalIgnoreCase));
+        if (_preferences.Theme is string theme && IsValidThemeMode(theme))
+            _selectedTheme = theme.ToLowerInvariant() switch { "dark" => "Dark", "light" => "Light", _ => "System" };
     }
 
-    private void SaveSettings()
+    private void ApplyBookmarksVisibility()
+    {
+        var height = new GridLength(_preferences.ShowBookmarks ? 34 : 0);
+        if (_isFullscreen && _previousRowHeights is not null) _previousRowHeights[2] = height;
+        else ((Grid)Content).RowDefinitions[2].Height = height;
+    }
+
+    private bool SaveSettings()
     {
         try
         {
-            WriteJsonAtomically(_settingsFile, new BrowserSettings(_selectedSearchEngine, _selectedTheme));
+            _preferences.SearchEngine = _selectedSearchEngine;
+            _preferences.Theme = _selectedTheme;
+            WriteJsonAtomically(_settingsFile, _preferences);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {
             MessageBox.Show($"Не удалось сохранить настройки: {ex.Message}", "Blatmetro Browser",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
     }
 
@@ -876,7 +930,7 @@ public partial class MainWindow : Window
             {
                 if (button.Tag is string url && _activeTab is not null)
                 {
-                    _activeTab.Browser.Address = url;
+                    Navigate(url);
                 }
             };
             BookmarksPanel.Children.Add(button);
@@ -917,14 +971,14 @@ public partial class MainWindow : Window
     private void Reload_Click(object sender, RoutedEventArgs e)
     {
         CloseMainMenu();
-        _activeTab?.Browser.Reload();
+        ReloadTab();
     }
     private void Home_Click(object sender, RoutedEventArgs e)
     {
         CloseMainMenu();
         if (_activeTab is not null)
         {
-            _activeTab.Browser.Address = GetNewTabAddress();
+            Navigate(HomeAddress);
         }
     }
 
@@ -1061,6 +1115,11 @@ public partial class MainWindow : Window
     private void Downloads_Click(object sender, RoutedEventArgs e)
     {
         CloseMainMenu();
+        OpenDownloads();
+    }
+
+    private void OpenDownloads()
+    {
         var tab = _tabs.FirstOrDefault(t => t.IsDownloadsTab);
         if (tab is null)
         {
@@ -1079,7 +1138,8 @@ public partial class MainWindow : Window
     {
         foreach (var tab in onlyTab is null ? _tabs.Where(t => t.IsDownloadsTab) : [onlyTab])
         {
-            if (!tab.Browser.IsBrowserInitialized || tab.Browser.IsLoading) continue;
+            if (!tab.Browser.IsBrowserInitialized || tab.Browser.IsLoading ||
+                !IsTrustedPage(tab.Browser.Address, TrustedLocalPage.Downloads)) continue;
             var json = JsonSerializer.Serialize(_downloadEntries.OrderByDescending(d => d.CreatedAt).Select(d => new { id=d.Key, name=d.Name, size=$"{FormatBytes(d.Received)} / {FormatBytes(d.Total)}", status=d.Status, progress=d.Progress, complete=d.Complete && File.Exists(d.Path), active=d.InProgress }));
             tab.Browser.ExecuteScriptAsync($"render({json});");
         }
@@ -1102,8 +1162,10 @@ public partial class MainWindow : Window
                     _downloadEntries.Add(item);
                     isNew = true;
                 }
-                item.Name = Path.GetFileName(downloadItem.SuggestedFileName ?? string.Empty);
-                if (string.IsNullOrWhiteSpace(item.Name)) item.Name = "Загрузка";
+                var name = Path.GetFileName(downloadItem.FullPath);
+                if (string.IsNullOrWhiteSpace(name) || name.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase))
+                    name = Path.GetFileName(downloadItem.SuggestedFileName);
+                if (!string.IsNullOrWhiteSpace(name)) item.Name = name;
                 item.Path = downloadItem.FullPath ?? string.Empty;
                 item.Received = downloadItem.ReceivedBytes;
                 item.Total = downloadItem.TotalBytes;
@@ -1112,12 +1174,16 @@ public partial class MainWindow : Window
                     : Math.Clamp(downloadItem.PercentComplete, 0, 100);
                 item.Complete = downloadItem.IsComplete;
                 item.InProgress = downloadItem.IsInProgress;
-                item.Callback = callback;
+                item.Callback = downloadItem.IsInProgress ? callback : null;
+                // Chromium can send an update before OnBeforeDownload has assigned a target.
+                // Honour a pending cancellation with the current callback as well.
+                if (item.CancelRequested && item.InProgress && !callback.IsDisposed) callback.Cancel();
                 item.Status = downloadItem.IsComplete ? "Завершено" : downloadItem.IsCancelled
                     ? "Отменено или прервано" : downloadItem.IsInProgress ? "Загрузка" : "Ошибка загрузки";
                 item.UpdatedAt = DateTimeOffset.Now;
                 if (isNew || !item.InProgress) SaveDownloadHistory();
                 ScheduleDownloadRefresh(item.InProgress);
+                if (isNew && _preferences.ShowDownloadsOnStart) OpenDownloads();
             });
         }
         catch (InvalidOperationException)
@@ -1174,6 +1240,7 @@ public partial class MainWindow : Window
         public int Progress { get; set; }
         public bool Complete { get; set; }
         public bool InProgress { get; set; }
+        public bool CancelRequested { get; set; }
         public IDownloadItemCallback? Callback { get; set; }
         public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
         public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.Now;
@@ -1273,17 +1340,25 @@ public partial class MainWindow : Window
         ZoomResetButton.Content = $"{zoom:0}%";
     }
 
-    private void Maximize_Click(object sender, RoutedEventArgs e)
+    private static void ApplyCaptionTheme(bool dark)
     {
-        if (_isFullscreen)
+        static Color C(string color) => (Color)ColorConverter.ConvertFromString(color);
+        var resources = Application.Current.Resources;
+        resources["CaptionControl"] = new SolidColorBrush(C(dark ? "#38354F" : "#D8E3F8"));
+        resources["CaptionGradient"] = new LinearGradientBrush
         {
-            ExitFullscreen();
-        }
-
-        WindowState = WindowState == WindowState.Maximized
-            ? WindowState.Normal
-            : WindowState.Maximized;
-        UpdateWindowButtons();
+            StartPoint = new Point(0,0), EndPoint = new Point(1, .16),
+            GradientStops =
+            {
+                new GradientStop(C(dark ? "#111D2D" : "#F0F6FF"), 0),
+                new GradientStop(C(dark ? "#11192D" : "#E3EEFF"), .32),
+                new GradientStop(C(dark ? "#1B204E" : "#DFE5FF"), .59),
+                new GradientStop(C(dark ? "#241746" : "#EEE6FF"), .8),
+                new GradientStop(C(dark ? "#161526" : "#F6F4FF"), 1)
+            }
+        };
+        resources["CaptionOutline"] = new LinearGradientBrush(C(dark ? "#234569" : "#B0CFF4"),
+            C(dark ? "#7B25C1" : "#BDA8FB"), 0);
     }
 
     private void Fullscreen_Click(object sender, RoutedEventArgs e)
@@ -1311,12 +1386,16 @@ public partial class MainWindow : Window
         _previousWindowState = WindowState;
 
         _isFullscreen = true;
+        TitleFrame.Visibility = Visibility.Collapsed;
         var rows = ((Grid)Content).RowDefinitions;
         _previousRowHeights = rows.Take(3).Select(row => row.Height).ToArray();
         rows[0].Height = new GridLength(0);
         rows[1].Height = new GridLength(0);
         rows[2].Height = new GridLength(0);
 
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+        ((Grid)Content).Margin = new Thickness(0);
+        WindowChrome.SetWindowChrome(this, null);
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         WindowState = WindowState.Maximized;
@@ -1337,6 +1416,7 @@ public partial class MainWindow : Window
         WindowState = WindowState.Normal;
         WindowStyle = _previousWindowStyle;
         ResizeMode = _previousResizeMode;
+        WindowChrome.SetWindowChrome(this, _windowChrome);
         var rows = ((Grid)Content).RowDefinitions;
         if (_previousRowHeights is { Length: >= 3 } previousRows)
         {
@@ -1346,24 +1426,12 @@ public partial class MainWindow : Window
         WindowState = _previousWindowState;
 
         _isFullscreen = false;
+        TitleFrame.Visibility = Visibility.Visible;
         if (FindName("FullscreenButton") is Button fullscreenButton)
         {
             fullscreenButton.ToolTip = "Полноэкранный режим (F11)";
         }
-        UpdateWindowButtons();
-    }
-
-    private void UpdateWindowButtons()
-    {
-        if (FindName("MaximizeButton") is not Button maximizeButton)
-        {
-            return;
-        }
-
-        maximizeButton.Content = WindowState == WindowState.Maximized ? "❐" : "□";
-        maximizeButton.ToolTip = WindowState == WindowState.Maximized
-            ? "Восстановить окно"
-            : "Развернуть окно";
+        UpdateWindowInsets();
     }
 
     private void AddressBox_KeyDown(object sender, KeyEventArgs e)
@@ -1379,10 +1447,21 @@ public partial class MainWindow : Window
     {
         var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
 
-        if (ctrl && e.Key == Key.L)
+        if (ctrl && e.Key == Key.OemComma)
+        {
+            OpenSettings();
+            e.Handled = true;
+        }
+        else if (ctrl && e.Key == Key.L)
         {
             AddressBox.Focus();
             AddressBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (ctrl && e.Key == Key.J)
+        {
+            CloseMainMenu();
+            OpenDownloads();
             e.Handled = true;
         }
         else if (ctrl && e.Key == Key.T)
@@ -1397,7 +1476,7 @@ public partial class MainWindow : Window
         }
         else if (ctrl && e.Key == Key.R)
         {
-            _activeTab?.Browser.Reload();
+            ReloadTab();
             e.Handled = true;
         }
         else if (ctrl && e.Key == Key.Tab && _tabs.Count > 1)
@@ -1412,7 +1491,7 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.F5)
         {
-            _activeTab?.Browser.Reload();
+            ReloadTab();
             e.Handled = true;
         }
         else if (e.Key == Key.F11)
@@ -1434,18 +1513,23 @@ public partial class MainWindow : Window
                 ExitFullscreen();
                 e.Handled = true;
             }
-            else
-            {
-                _activeTab?.Browser.Stop();
-            }
+            else if (_activeTab is { IsSettingsTab: false }) _activeTab.Browser.Stop();
         }
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        StopUpdates();
         SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged;
         _downloadRefreshTimer.Stop();
         SaveDownloadHistory();
+        if (_preferences.RestoreTabs)
+        {
+            _preferences.Session = _tabs.Select(tab => tab.Error?.Address ?? tab.Browser.Address)
+                .Where(IsWebAddress).Select(address => new Uri(address).GetComponents(
+                    UriComponents.HttpRequestUrl | UriComponents.Fragment, UriFormat.UriEscaped)).ToList();
+            SaveSettings();
+        }
 
         foreach (var tab in _tabs.ToArray())
         {
@@ -1455,16 +1539,42 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
+    internal void OpenExternal(string address)
+    {
+        if (!IsWebAddress(address)) return;
+        AddTab(address);
+        if (WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(this);
+        Activate();
+    }
+
     private sealed class BrowserTab(ChromiumWebBrowser browser, Border header, TextBlock title)
     {
         public ChromiumWebBrowser Browser { get; } = browser;
         public Border Header { get; } = header;
         public TextBlock Title { get; } = title;
         public bool IsDownloadsTab { get; set; }
+        public bool IsSettingsTab { get; set; }
+        public FailedNavigation? Error { get; set; }
     }
 
     private sealed record Bookmark(string Title, string Url);
-    private sealed record BrowserSettings(string SearchEngine, string? Theme = null);
+    private sealed class BrowserSettings
+    {
+        public string? SearchEngine { get; set; }
+        public string? Theme { get; set; }
+        public string? HomeAddress { get; set; }
+        public bool StartWithHome { get; set; }
+        public bool RestoreTabs { get; set; }
+        public bool ShowHome { get; set; } = true;
+        public List<string>? Session { get; set; }
+        public bool ShowBookmarks { get; set; } = true;
+        public bool HomeInNewTab { get; set; }
+        public bool ShowDownloadsOnStart { get; set; }
+        public bool LimitFrameRate { get; set; }
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public Dictionary<string, JsonElement>? ExtraSettings { get; set; }
+    }
     private sealed record SearchEngineOption(string Name, ImageSource Icon);
 }
 

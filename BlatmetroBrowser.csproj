@@ -12,7 +12,8 @@
     <StartupObject>BlatmetroBrowser.Program</StartupObject>
     <AssemblyName>BlatmetroBrowser</AssemblyName>
     <RootNamespace>BlatmetroBrowser</RootNamespace>
-    <Version>0.4.7</Version>
+    <Version>0.4.8</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);.codex-attachments/**;Tests/**;publish/**;installer-output/**</DefaultItemExcludes>
     <Product>Blatmetro Browser</Product>
     <Company>Blatmetro</Company>
     <Description>Chromium-based browser for BlatmetroOS development.</Description>
@@ -24,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\BlatmetroBrowser.ico" />
     <Content Include="Assets\BlatmetroBrowser.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

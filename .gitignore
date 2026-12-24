@@ -18,3 +18,5 @@ installer-output/
 # IDE
 .idea/
 .vscode/
+.codex-attachments/
+*_wpftmp.csproj

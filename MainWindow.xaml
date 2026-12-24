@@ -1,13 +1,19 @@
 <Window x:Class="BlatmetroBrowser.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:BlatmetroBrowser"
         Title="Blatmetro Browser"
-        Width="1280" Height="820" MinWidth="800" MinHeight="540"
+        Icon="Assets/BlatmetroBrowser.ico"
+        MinWidth="800" MinHeight="540"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource WindowBackground}"
         Foreground="{DynamicResource TextPrimary}"
         FontFamily="Segoe UI"
         PreviewKeyDown="Window_PreviewKeyDown">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="0"
+                      CornerRadius="15" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
     <Window.Resources>
         <Style x:Key="MenuActionButton" TargetType="{x:Type Button}">
             <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
@@ -43,26 +49,21 @@
             </Setter>
         </Style>
     </Window.Resources>
-    <Grid>
+    <Grid Background="{DynamicResource WindowBackground}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="46" />
+            <RowDefinition Height="90" />
             <RowDefinition Height="58" />
             <RowDefinition Height="34" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Tab strip -->
-        <Border Grid.Row="0" Background="{DynamicResource TabStripBackground}" Padding="8,5,8,0">
+        <local:WindowFrame x:Name="TitleFrame" Grid.Row="0" VerticalAlignment="Top"/>
+        <Border Grid.Row="0" Margin="0,48,0,0" Background="{DynamicResource TabStripBackground}" Padding="8,3,8,0">
             <DockPanel LastChildFill="True">
-                <Image DockPanel.Dock="Left" Width="26" Height="26" Margin="1,0,8,4"
-                       Source="Assets/BlatmetroBrowser.png" Stretch="Uniform" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Style="{StaticResource ToolbarButton}"
                             Content="+" FontSize="21" Padding="9,1" ToolTip="Новая вкладка (Ctrl+T)"
                             Click="NewTab_Click" />
-                    <Button x:Name="MaximizeButton" Style="{StaticResource ToolbarButton}"
-                            Content="□" FontSize="16" Padding="9,1" ToolTip="Развернуть / восстановить окно"
-                            Click="Maximize_Click" />
                     <Button x:Name="FullscreenButton" Style="{StaticResource ToolbarButton}"
                             Content="⛶" FontSize="19" Padding="9,1" ToolTip="Полноэкранный режим (F11)"
                             Click="Fullscreen_Click" />
@@ -70,7 +71,8 @@
                             Content="⋮" FontSize="21" Padding="8,1" ToolTip="Меню браузера"
                             Click="MainMenuButton_Click" />
                 </StackPanel>
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                              HorizontalAlignment="Left" Margin="0,1,6,0">
                     <StackPanel x:Name="TabsStrip" Orientation="Horizontal" />
                 </ScrollViewer>
             </DockPanel>
@@ -86,7 +88,7 @@
                             ToolTip="Вперёд" IsEnabled="False" Click="Forward_Click" />
                     <Button x:Name="ReloadButton" Style="{StaticResource ToolbarButton}" Content="↻"
                             ToolTip="Обновить" Click="Reload_Click" />
-                    <Button Style="{StaticResource ToolbarButton}" Content="⌂"
+                    <Button x:Name="HomeButton" Style="{StaticResource ToolbarButton}" Content="⌂"
                             ToolTip="Домашняя страница" Click="Home_Click" />
                 </StackPanel>
 
@@ -137,7 +139,9 @@
         </Border>
 
         <!-- Browser surface -->
-        <Grid x:Name="BrowserHost" Grid.Row="3" Background="#FFFFFF" />
+        <Grid x:Name="BrowserHost" Grid.Row="3" Background="{DynamicResource WindowBackground}" />
+        <local:ErrorView x:Name="Failure" Grid.Row="3" Visibility="Collapsed" />
+        <local:SettingsView x:Name="Preferences" Grid.Row="3" Visibility="Collapsed" />
 
         <Popup x:Name="MainMenuPopup" PlacementTarget="{Binding ElementName=MainMenuButton}"
                Placement="Bottom" HorizontalOffset="-250" VerticalOffset="3"
@@ -167,7 +171,8 @@
                             <TextBlock Text="Домашняя страница" />
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource MenuActionButton}" Click="Bookmark_Click">
+                    <Button Style="{StaticResource MenuActionButton}" Click="Bookmark_Click"
+                            IsEnabled="{Binding IsEnabled, ElementName=BookmarkButton}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Width="26" Text="☆" FontSize="15" />
                             <TextBlock Text="Добавить в закладки" />
@@ -176,7 +181,7 @@
 
                     <Border Height="1" Margin="5,5" Background="{DynamicResource SearchPopupBorder}" />
 
-                    <Grid Margin="8,3,6,4">
+                    <Grid x:Name="PageZoom" Margin="8,3,6,4">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -205,7 +210,7 @@
 
                     <Border Height="1" Margin="5,5" Background="{DynamicResource SearchPopupBorder}" />
 
-                    <Button Style="{StaticResource MenuActionButton}" Click="Downloads_Click">
+                    <Button x:Name="DownloadsButton" Style="{StaticResource MenuActionButton}" Click="Downloads_Click">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="26" />
@@ -218,17 +223,28 @@
                                        Foreground="{DynamicResource TextSecondary}" FontSize="11" />
                         </Grid>
                     </Button>
-                    <Button Style="{StaticResource MenuActionButton}" IsEnabled="False"
-                            ToolTip="Поддержка расширений появится в будущей версии">
+                    <DockPanel x:Name="ExtensionsPreview" IsEnabled="False" MinHeight="34" Margin="9,0"
+                               TextElement.Foreground="{DynamicResource TextSecondary}"
+                               AutomationProperties.Name="Расширения — скоро">
+                        <Path DockPanel.Dock="Left" Width="26" VerticalAlignment="Center"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.4" StrokeLineJoin="Round"
+                              Data="M1,4 H6 A2.5,2.5 0 1 1 10,4 H15 V9 A2.5,2.5 0 1 0 15,13 V17 H1 V13 A2.5,2.5 0 1 0 1,9 Z"/>
+                        <Border DockPanel.Dock="Right" VerticalAlignment="Center" CornerRadius="7" Padding="7,2"
+                                Background="{DynamicResource SurfaceHover}">
+                            <TextBlock Text="Скоро" FontSize="11"/>
+                        </Border>
+                        <TextBlock Text="Расширения" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <Button x:Name="SettingsButton" Style="{StaticResource MenuActionButton}" Click="Settings_Click">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="◇" FontSize="15" />
-                            <TextBlock Grid.Column="1" Text="Расширения" />
-                            <TextBlock Grid.Column="2" Text="Скоро"
+                            <TextBlock Text="⚙" FontSize="15" />
+                            <TextBlock Grid.Column="1" Text="Настройки" />
+                            <TextBlock Grid.Column="2" Text="Ctrl+,"
                                        Foreground="{DynamicResource TextSecondary}" FontSize="11" />
                         </Grid>
                     </Button>

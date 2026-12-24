@@ -3,6 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnMainWindowClose">
     <Application.Resources>
+        <ImageBrush x:Key="BrandLogo" ImageSource="Assets/BlatmetroBrowser.png"
+                    ViewboxUnits="RelativeToBoundingBox" Viewbox="0.176,0.171,0.624,0.63" Stretch="Fill"/>
         <!-- Initial palette: dark. MainWindow can switch these brushes at runtime. -->
         <SolidColorBrush x:Key="WindowBackground" Color="#10131B" />
         <SolidColorBrush x:Key="Surface" Color="#191E2A" />
